@@ -16,12 +16,12 @@ class AppleVoIPPushAPI:
 
     @staticmethod
     def send(token: str, data: dict) -> bool:
-        key_id = os.getenv("APNS_KEY_ID", "49FBCQ6KA4")
-        team_id = os.getenv("APNS_TEAM_ID", "RA93FW7557")
+        key_id = os.getenv("APNS_KEY_ID")
+        team_id = os.getenv("APNS_TEAM_ID")
         key_path = os.getenv(
-            "APNS_AUTH_KEY_PATH","/AuthKey_49FBCQ6KA4.p8",
+            "APNS_AUTH_KEY_PATH"
         )
-        topic = os.getenv("APNS_VOIP_TOPIC", "com.techcity.togeda.voip")
+        topic = os.getenv("APNS_VOIP_TOPIC")
         if not (key_id and team_id and key_path and Path(key_path).is_file()):
             logger.error("APNs VoIP is not configured (APNS_KEY_ID, APNS_TEAM_ID, APNS_AUTH_KEY_PATH)")
             return False

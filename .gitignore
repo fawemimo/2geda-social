@@ -199,3 +199,5 @@ staticfiles
 .pytest_cache/
 k6/
 .claude/
+
+AuthKey_49FBCQ6KA4.p8
