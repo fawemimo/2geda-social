@@ -337,6 +337,25 @@ class UserPhoneCatalogSerializer(serializers.ModelSerializer):
         fields = ["id", "phone_name", "phone_serial_no", "phone_type"]
 
 
+class ReferredUserSerializer(serializers.Serializer):
+    id = serializers.UUIDField(source="referred_user.id")
+    username = serializers.CharField(source="referred_user.username")
+    display_name = serializers.CharField(source="referred_user.profile.display_name", default="")
+    avatar = serializers.CharField(source="referred_user.profile.avatar.cdn_url", default=None)
+    is_verified = serializers.BooleanField(source="referred_user.profile.is_verified", default=False)
+    reward_granted = serializers.BooleanField()
+    referred_at = serializers.DateTimeField(source="created_at")
+
+
+class BlockedUserSerializer(serializers.Serializer):
+    id = serializers.UUIDField(source="following.id")
+    username = serializers.CharField(source="following.username")
+    display_name = serializers.CharField(source="following.profile.display_name", default="")
+    avatar = serializers.CharField(source="following.profile.avatar.cdn_url", default=None)
+    is_verified = serializers.BooleanField(source="following.profile.is_verified", default=False)
+    blocked_at = serializers.DateTimeField(source="created_at")
+
+
 class FollowListSerializer(serializers.Serializer):
     id = serializers.UUIDField(source="user.id")
     username = serializers.CharField(source="user.username")

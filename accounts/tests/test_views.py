@@ -1372,3 +1372,31 @@ class TestAuthRequiredViews:
         else:
             raise ValueError(f"Unknown method {method}")
         assert resp.status_code == 401, f"{method} {url} returned {resp.status_code} instead of 401"
+
+
+class TestMyReferralsView:
+    url = f"{API_ROOT}me/referrals/"
+
+    def test_unauthenticated(self):
+        resp = APIClient().get(self.url)
+        assert resp.status_code == 401
+
+    def test_lists_only_my_referrals(self):
+        from accounts.models import Referral
+
+        me = User.objects.create_user(email="ref-me@test.com", username="refme", password="p", is_active=True)
+        other = User.objects.create_user(email="ref-other@test.com", username="refother", password="p")
+        mine = User.objects.create_user(email="ref-a@test.com", username="refa", password="p", referred_by=me)
+        theirs = User.objects.create_user(email="ref-b@test.com", username="refb", password="p", referred_by=other)
+        Referral.objects.create(referrer=me, referred_user=mine)
+        Referral.objects.create(referrer=other, referred_user=theirs)
+
+        client = APIClient()
+        client.force_authenticate(user=me)
+        resp = client.get(self.url)
+
+        assert resp.status_code == 200
+        body = resp.data.get("data", resp.data)
+        items = body["results"] if isinstance(body, dict) and "results" in body else body
+        assert [item["username"] for item in items] == ["refa"]
+        assert items[0]["id"] == str(mine.pk)

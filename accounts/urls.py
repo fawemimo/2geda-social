@@ -86,6 +86,10 @@ urlpatterns = [
     # follow lists
     path("me/following/", views.MyFollowingView.as_view(), name="my-following"),
     path("me/followers/", views.MyFollowersView.as_view(), name="my-followers"),
+    # referrals
+    path("me/referrals/", views.MyReferralsView.as_view(), name="my-referrals"),
+    # blocking (block/unblock live under /social/)
+    path("me/blocked/", views.MyBlockedUsersView.as_view(), name="my-blocked"),
     # users
     path("users/", views.UserListView.as_view(), name="user-list"),
     path("users/<uuid:user_id>/", views.UserDetailView.as_view(), name="user-detail"),

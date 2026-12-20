@@ -15,12 +15,12 @@ logger = logging.getLogger(__name__)
 
 
 OTP_SUBJECTS = {
-    "registration": "Verify your email",
-    "login": "Your login code",
-    "password_reset": "Reset your password",
-    "phone_verify": "Verify your phone number",
-    "email_verify": "Verify your email",
-    "device_trust": "Confirm your device",
+    "registration": "Your 2geda verification code",
+    "login": "Your 2geda login code",
+    "password_reset": "Reset your 2geda password",
+    "phone_verify": "Verify your phone number on 2geda",
+    "email_verify": "Your 2geda verification code",
+    "device_trust": "Confirm your device on 2geda",
 }
 
 
@@ -48,6 +48,8 @@ def send_otp_email(*, to: str, code: str, purpose: str, username: str = "") -> N
             body=body,
             template="otp",
             context={
+                "preheader": f"Your 2geda code is {code}. It expires in "
+                f"{max(1, get_int('OTP_TTL_SECONDS', 600) // 60)} minutes.",
                 "code": code,
                 "username": username,
                 "purpose": purpose,
@@ -505,8 +507,10 @@ def process_referral_reward(*, referral_code: str, referred_user_id: str) -> Non
     from accounts.services.rewards import reward_user
     from utils.enum import PointRewardingMaps
 
+    from django.db import transaction
+
     try:
-        referrer = User.objects.only("id").get(referral_code=referral_code.upper())
+        referrer = User.objects.only("id").get(referral_code=referral_code.strip().upper())
         referred_user = User.objects.get(pk=referred_user_id)
     except User.DoesNotExist:
         logger.exception(
@@ -514,15 +518,24 @@ def process_referral_reward(*, referral_code: str, referred_user_id: str) -> Non
         )
         return
 
-    Referral.objects.get_or_create(referrer=referrer, referred_user=referred_user)
+    with transaction.atomic():
+        referral, _ = Referral.objects.select_for_update().get_or_create(
+            referred_user=referred_user, defaults={"referrer": referrer},
+        )
+        # Retries (acks_late / autoretry) must not pay the referrer twice.
+        if referral.reward_granted:
+            return
 
-    reward_user(
-        user=referrer,
-        points=PointRewardingMaps.REFFERAL.value,
-        action="referral",
-        source=referred_user,
-        auto_claim=True,
-    )
+        reward_user(
+            user=referral.referrer,
+            points=PointRewardingMaps.REFFERAL.value,
+            action="referral",
+            source=referred_user,
+            auto_claim=True,
+        )
+        referral.reward_granted = True
+        referral.reward_granted_at = timezone.now()
+        referral.save(update_fields=["reward_granted", "reward_granted_at"])
 
 
 @shared_task(

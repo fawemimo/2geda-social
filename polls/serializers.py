@@ -42,21 +42,53 @@ class PollListSerializer(serializers.ModelSerializer):
     options_count = serializers.IntegerField(read_only=True)
     is_active = serializers.BooleanField(read_only=True)
     is_expired = serializers.BooleanField(read_only=True)
+    media_id = serializers.UUIDField(source="media.id", read_only=True, allow_null=True, default=None)
     media_url = serializers.CharField(source="media.cdn_url", read_only=True, allow_null=True)
     media_type = serializers.CharField(source="media.media_type", read_only=True, allow_null=True)
+    media_mime_type = serializers.CharField(source="media.mime_type", read_only=True, allow_null=True, default=None)
+    # Lets the app draw a voice-note player with its length before loading audio.
+    media_duration_seconds = serializers.FloatField(
+        source="media.duration_seconds", read_only=True, allow_null=True, default=None,
+    )
     has_voted = serializers.SerializerMethodField()
+    is_liked = serializers.SerializerMethodField()
+    share_url = serializers.SerializerMethodField()
 
     class Meta:
         model = Poll
         fields = [
             "id", "author", "author_username", "question", "poll_type", "status",
-            "starts_at", "ends_at", "media_url", "media_type",
+            "starts_at", "ends_at",
+            "media_id", "media_url", "media_type", "media_mime_type", "media_duration_seconds",
             "is_paid_voting", "vote_price",
             "show_results", "show_voters", "show_vote_counts", "show_view_counts",
             "total_votes", "total_views", "options_count",
+            "likes_count", "shares_count", "is_liked", "share_url",
             "is_active", "is_expired", "has_voted",
             "created_at", "updated_at",
         ]
+
+    def get_is_liked(self, obj) -> bool:
+        annotated = getattr(obj, "is_liked_annotation", None)
+        if annotated is not None:
+            return bool(annotated)
+        request = self.context.get("request")
+        if not (request and request.user.is_authenticated):
+            return False
+        from django.contrib.contenttypes.models import ContentType
+
+        from social.models import Like
+
+        return Like.objects.filter(
+            user=request.user,
+            content_type=ContentType.objects.get_for_model(Poll),
+            object_id=obj.pk,
+        ).exists()
+
+    def get_share_url(self, obj) -> str:
+        from polls.services import PollService
+
+        return PollService.share_url(obj)
 
     def get_has_voted(self, obj) -> bool:
         request = self.context.get("request")

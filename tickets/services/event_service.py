@@ -11,7 +11,7 @@ class EventService:
 
     @staticmethod
     def create(seller: SellerProfile, **data) -> Event:
-        SellerService.require_approved(seller)
+        SellerService.require_can_create_events(seller)
 
         pricing_mode = data.pop("pricing_mode", PricingMode.FLAT.value)
         price_tiers_data = data.pop("price_tiers", [])

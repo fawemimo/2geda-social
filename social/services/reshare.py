@@ -20,7 +20,7 @@ class ReshareService:
     def create(*, user: User, validated_data: dict) -> Reshare:
         original_post_id = validated_data["original_post_id"]
         try:
-            original_post = Post.objects.get(pk=original_post_id, is_deleted=False)
+            original_post = Post.objects.published().get(pk=original_post_id, is_deleted=False)
         except Post.DoesNotExist:
             raise NotFoundError("Original post not found.")
 

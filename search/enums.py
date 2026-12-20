@@ -10,6 +10,8 @@ class SearchType(Enum):
     COMMENTS = "comments"
     MEDIA = "media"
     COLLECTIONS = "collections"
+    EVENTS = "events"
+    HASHTAGS = "hashtags"
 
     @classmethod
     def values(cls) -> list[str]:

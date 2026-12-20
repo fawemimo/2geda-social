@@ -24,6 +24,9 @@ urlpatterns = [
     path("<uuid:pk>/unvote/", PollViewSet.as_view({"post": "unvote"}), name="poll-unvote"),
     path("<uuid:pk>/close/", PollViewSet.as_view({"post": "close"}), name="poll-close"),
     path("<uuid:pk>/results/", PollViewSet.as_view({"get": "results"}), name="poll-results"),
+    path("<uuid:pk>/like/", PollViewSet.as_view({"post": "like"}), name="poll-like"),
+    path("<uuid:pk>/likes/", PollViewSet.as_view({"get": "likes"}), name="poll-likes"),
+    path("<uuid:pk>/share/", PollViewSet.as_view({"post": "share"}), name="poll-share"),
     path("<uuid:pk>/analytics/", PollViewSet.as_view({"get": "analytics"}), name="poll-analytics"),
     path("webhook/payment/", poll_payment_webhook, name="poll-payment-webhook"),
 ]

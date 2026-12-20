@@ -11,7 +11,7 @@ from utils.enum import MediaType
 
 IMAGE_MAX_SIZE = 10 * 1024 * 1024
 VIDEO_MAX_SIZE = 500 * 1024 * 1024
-AUDIO_MAX_SIZE = 50 * 1024 * 1024
+AUDIO_MAX_SIZE = 100 * 1024 * 1024  # lossless/long music files exceed 50 MB
 DOCUMENT_MAX_SIZE = 20 * 1024 * 1024
 
 EXTENSION_MAP: dict[str, dict[str, Any]] = {
@@ -45,6 +45,14 @@ EXTENSION_MAP: dict[str, dict[str, Any]] = {
     ".m4a": {"media_type": MediaType.AUDIO.value, "mime": "audio/mp4"},
     ".opus": {"media_type": MediaType.AUDIO.value, "mime": "audio/opus"},
     ".aiff": {"media_type": MediaType.AUDIO.value, "mime": "audio/aiff"},
+    # Voice-note formats recorded by phones and browsers.
+    ".amr": {"media_type": MediaType.AUDIO.value, "mime": "audio/amr"},  # Android
+    ".awb": {"media_type": MediaType.AUDIO.value, "mime": "audio/amr-wb"},  # Android wideband
+    ".3gpp": {"media_type": MediaType.AUDIO.value, "mime": "audio/3gpp"},  # Android recorder
+    ".3ga": {"media_type": MediaType.AUDIO.value, "mime": "audio/3gpp"},  # Android recorder
+    ".caf": {"media_type": MediaType.AUDIO.value, "mime": "audio/x-caf"},  # iOS
+    ".weba": {"media_type": MediaType.AUDIO.value, "mime": "audio/webm"},  # browsers
+    ".oga": {"media_type": MediaType.AUDIO.value, "mime": "audio/ogg"},
     ".pdf": {"media_type": MediaType.DOCUMENT.value, "mime": "application/pdf"},
     ".doc": {"media_type": MediaType.DOCUMENT.value, "mime": "application/msword"},
     ".docx": {"media_type": MediaType.DOCUMENT.value, "mime": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"},

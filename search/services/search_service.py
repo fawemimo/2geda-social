@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
@@ -24,7 +26,15 @@ from django.db.models.functions import Greatest, Least
 from medias.models import Collection, Media
 from search.enums import SearchType
 from social.models import Comment, Like, Post
-from utils.enum import FollowStatus, MediaType, MediaVisibility, PostVisibility
+from tickets.models import Event
+from utils.enum import (
+    EventStatus,
+    EventVisibility,
+    FollowStatus,
+    MediaType,
+    MediaVisibility,
+    PostVisibility,
+)
 
 MIN_QUERY_LENGTH = 2
 MAX_WINDOW_PER_TYPE = 200
@@ -45,6 +55,11 @@ RANK_CONTAINS = 2
 TIGHTNESS_BUCKETS = 3
 
 RANK_WORST = TIGHTNESS_BUCKETS + RANK_CONTAINS
+
+# Hashtags have no table of their own; they are read out of post bodies.
+HASHTAG_RE = re.compile(r"#(\w+)", re.UNICODE)
+# How many of the newest matching posts are scanned to collect tag counts.
+HASHTAG_SCAN_LIMIT = 1000
 
 
 class ScoredResult(NamedTuple):
@@ -118,7 +133,24 @@ SEARCH_SPECS: dict[str, SearchSpec] = {
         trigram=("owner__username",),
         substring=("name", "description", "owner__username"),
     ),
+    # Events have no search vector, so they are always substring-matched.
+    SearchType.EVENTS.value: SearchSpec(
+        substring=(
+            "title",
+            "description",
+            "platform_name",
+            "location",
+            "category__name",
+            "seller__business_name",
+        ),
+    ),
 }
+
+
+class HashtagHit(NamedTuple):
+    tag: str
+    posts_count: int
+    created_at: Any  # newest post using the tag
 
 
 
@@ -159,6 +191,11 @@ class PostgresFullTextMatcher(BaseMatcher):
     ) -> QuerySet:
         from django.contrib.postgres.search import SearchRank, TrigramSimilarity
 
+        if not spec.vectors:
+            return PortableSubstringMatcher().apply(
+                queryset, spec=spec, query=query, tokens=tokens
+            )
+
         ts_query = self.build_ts_query(query)
 
         vector_match = Q()
@@ -175,7 +212,20 @@ class PostgresFullTextMatcher(BaseMatcher):
         for column in fuzzy_handles:
             trigram_match |= Q(**{f"{column}__trigram_similar": query})
 
+        # Full-text only matches whole (stemmed) words, so "danc" or "dancin"
+        # would miss "dancing". Also accept rows where every token appears
+        # inside some searchable field; those rank below real FTS hits.
+        partial_match = Q()
+        if spec.substring:
+            for token in tokens:
+                token_match = Q()
+                for field in spec.substring:
+                    token_match |= Q(**{f"{field}__icontains": token})
+                partial_match &= token_match
+
         match = vector_match | trigram_match
+        if spec.substring:
+            match |= partial_match
 
         # Base relevance: the best rank across all vector columns, or the
         # trigram similarity, whichever is higher. Both land in roughly 0..1.
@@ -388,6 +438,19 @@ class SearchService:
 
         for search_type_value in selected_types:
             search_type = SearchType.from_value(search_type_value)
+
+            if search_type is SearchType.HASHTAGS:
+                hits = self._search_hashtags(
+                    query, user=user, date_from=date_from, date_to=date_to, sort=sort,
+                )
+                facets.append(
+                    {"type": search_type.value, "label": "Hashtags", "count": len(hits)}
+                )
+                total += len(hits)
+                if hits:
+                    scored_by_type[search_type.value] = hits[:window]
+                continue
+
             spec = SEARCH_SPECS[search_type.value]
             queryset = self._base_queryset(search_type, user=user)
             if queryset is None:
@@ -518,6 +581,8 @@ class SearchService:
             return Collection.objects.select_related(
                 "owner", "owner__profile__avatar", "cover_media"
             )
+        if search_type is SearchType.EVENTS:
+            return Event.objects.select_related("seller", "category", "cover_image")
         return None
 
     def _annotate_is_liked(
@@ -553,7 +618,7 @@ class SearchService:
             return queryset.filter(is_active=True, is_deleted=False)
 
         if search_type is SearchType.POSTS:
-            queryset = queryset.filter(is_deleted=False)
+            queryset = queryset.filter(is_deleted=False, is_published=True)
             if viewer_id is None:
                 return queryset.filter(visibility=PostVisibility.PUBLIC.value)
             # Public posts, your own posts, or followers-only posts from
@@ -573,6 +638,7 @@ class SearchService:
             queryset = queryset.filter(
                 is_deleted=False,
                 post__is_deleted=False,
+                post__is_published=True,
                 post__visibility=PostVisibility.PUBLIC.value,
             )
             if viewer_id is not None:
@@ -595,7 +661,65 @@ class SearchService:
                 return queryset.filter(is_public=True)
             return queryset.filter(Q(is_public=True) | Q(owner_id=viewer_id))
 
+        if search_type is SearchType.EVENTS:
+            # Mirrors the public event listing: published + public. Sellers
+            # also find their own events whatever their state.
+            queryset = queryset.filter(is_deleted=False)
+            listed = Q(
+                status=EventStatus.PUBLISHED.value,
+                visibility=EventVisibility.PUBLIC.value,
+            )
+            if viewer_id is None:
+                return queryset.filter(listed)
+            return queryset.filter(listed | Q(seller__user_id=viewer_id))
+
         return queryset
+
+    def _search_hashtags(
+        self, query: str, *, user: User | None, date_from: Any, date_to: Any, sort: str,
+    ) -> list[ScoredResult]:
+        """Tags starting with the query, counted over posts the viewer can see."""
+        needle = query.split()[0].lstrip("#").lower()
+        if not needle:
+            return []
+
+        posts = self._apply_scope(Post.objects.all(), SearchType.POSTS, user=user)
+        posts = self._apply_common_filters(
+            posts, media_type=None, date_from=date_from, date_to=date_to,
+        ).filter(body__icontains=f"#{needle}")
+        rows = posts.order_by("-created_at").values_list("body", "created_at")[
+            :HASHTAG_SCAN_LIMIT
+        ]
+
+        counts: Counter[str] = Counter()
+        latest: dict[str, Any] = {}
+        for body, created_at in rows:
+            # A tag counts once per post, however often the post repeats it.
+            for tag in {t.lower() for t in HASHTAG_RE.findall(body or "")}:
+                if tag.startswith(needle):
+                    counts[tag] += 1
+                    latest.setdefault(tag, created_at)
+
+        hits = [
+            HashtagHit(tag=tag, posts_count=count, created_at=latest[tag])
+            for tag, count in counts.items()
+        ]
+        if sort == "recent":
+            hits.sort(key=lambda h: h.created_at, reverse=True)
+        else:
+            # Exact tag first, then most used, then shortest.
+            hits.sort(key=lambda h: (h.tag != needle, -h.posts_count, len(h.tag), h.tag))
+
+        top = hits[0].posts_count if hits else 1
+        return [
+            ScoredResult(
+                type=SearchType.HASHTAGS.value,
+                item=hit,
+                score=(1.0 if hit.tag == needle else 0.0) + hit.posts_count / top,
+                created_at=hit.created_at,
+            )
+            for hit in hits
+        ]
 
     def _following_filter(self, viewer_id, target_field: str) -> Q:
         """Q matching rows whose `target_field` the viewer has accepted-follow."""

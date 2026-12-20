@@ -321,3 +321,37 @@ def broadcast_post_to_followers(post_id: str, author_id: str, event: dict) -> No
             sync_broadcast_to_group(f"user_{follower_id}", payload)
         except Exception:
             logger.exception("Failed to broadcast to follower %s", follower_id)
+
+
+#: Upper bound per beat tick so one run can't hog a worker; the rest go next minute.
+PUBLISH_BATCH_SIZE = 500
+
+
+@shared_task(name="social.tasks.publish_scheduled_posts", acks_late=True)
+def publish_scheduled_posts(batch_size: int = PUBLISH_BATCH_SIZE) -> int:
+    """Publish every scheduled post whose publish_at has passed.
+
+    Runs every minute from beat. Each post publishes in its own transaction, so
+    one bad row can't hold back the rest, and PostService.publish is idempotent,
+    so overlapping runs are harmless.
+    """
+    from django.utils import timezone
+
+    from social.models import Post
+    from social.services.post import PostService
+
+    due_ids = list(
+        Post.objects.due_for_publishing(timezone.now())
+        .order_by("publish_at")
+        .values_list("pk", flat=True)[:batch_size]
+    )
+    published = 0
+    for post_id in due_ids:
+        try:
+            if PostService.publish(str(post_id)) is not None:
+                published += 1
+        except Exception:
+            logger.exception("Failed to publish scheduled post %s", post_id)
+    if published:
+        logger.info("Published %d scheduled post(s)", published)
+    return published

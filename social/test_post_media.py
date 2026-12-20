@@ -206,3 +206,48 @@ class TestPostCreateMediaValidation:
     def test_post_without_media_still_works(self, author):
         resp = self._client(author).post(POSTS_URL, {"body": "no media"}, format="json")
         assert resp.status_code == 201, resp.data
+
+
+class TestEmptyTextWithMedia:
+    """A post needs text, media or a reshare -- any one of them is enough."""
+
+    @pytest.fixture
+    def client(self, author):
+        client = APIClient()
+        client.force_authenticate(user=author)
+        return client
+
+    @pytest.mark.parametrize("payload_body", [{"body": ""}, {"body": "   "}, {}])
+    def test_media_only_post_is_accepted(self, client, author, payload_body):
+        from django.test import TestCase
+
+        media = make_media(author)
+        # Media is attached by an on-commit task.
+        with TestCase.captureOnCommitCallbacks(execute=True):
+            resp = client.post(
+                POSTS_URL, {**payload_body, "media_ids": [str(media.id)]}, format="json",
+            )
+        assert resp.status_code == 201, resp.data
+        post = Post.objects.get(pk=resp.data["data"]["id"])
+        assert post.body.strip() == ""
+        assert list(post.attachments.values_list("media_id", flat=True)) == [media.id]
+
+    @pytest.mark.parametrize("payload", [{"body": ""}, {"body": "  "}, {}, {"media_ids": []}])
+    def test_nothing_at_all_is_rejected(self, client, payload):
+        resp = client.post(POSTS_URL, payload, format="json")
+        assert resp.status_code == 400
+        assert Post.objects.count() == 0
+
+    def test_someone_elses_media_does_not_count(self, client, other_user):
+        media = make_media(other_user)
+        resp = client.post(POSTS_URL, {"body": "", "media_ids": [str(media.id)]}, format="json")
+        assert resp.status_code == 400
+
+    def test_text_only_still_works(self, client):
+        resp = client.post(POSTS_URL, {"body": "just words"}, format="json")
+        assert resp.status_code == 201
+
+    def test_empty_reshare_still_works(self, client, other_user):
+        original = Post.objects.create(author=other_user, body="orig")
+        resp = client.post(POSTS_URL, {"reshare_of": str(original.pk)}, format="json")
+        assert resp.status_code == 201

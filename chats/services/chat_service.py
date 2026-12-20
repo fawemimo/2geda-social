@@ -31,21 +31,23 @@ class ChatService:
         user_a_id: str,
         user_b_id: str,
     ) -> tuple[Conversation, bool]:
-        convs_a = set(
-            ConversationMember.objects.filter(
-                user_id=user_a_id, left_at__isnull=True
-            ).values_list("conversation_id", flat=True)
+        # Only a DIRECT conversation counts: two users who share a group
+        # still need their own one-to-one chat.
+        existing = (
+            Conversation.objects.filter(
+                conversation_type=ConversationType.DIRECT.value,
+                members__user_id=user_a_id,
+                members__left_at__isnull=True,
+            )
+            .filter(
+                members__user_id=user_b_id,
+                members__left_at__isnull=True,
+            )
+            .order_by("created_at")
+            .first()
         )
-        convs_b = set(
-            ConversationMember.objects.filter(
-                user_id=user_b_id, left_at__isnull=True
-            ).values_list("conversation_id", flat=True)
-        )
-        shared = convs_a & convs_b
-
-        if shared:
-            conv = Conversation.objects.get(pk=next(iter(shared)))
-            return conv, False
+        if existing is not None:
+            return existing, False
 
         conv = Conversation.objects.create(
             conversation_type=ConversationType.DIRECT.value,

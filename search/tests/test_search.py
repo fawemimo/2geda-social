@@ -4,6 +4,7 @@ from datetime import timedelta
 
 import pytest
 from accounts.models import Follow, User
+from django.core.cache import cache
 from django.db import connection
 from django.utils import timezone
 from medias.models import Collection, Media
@@ -504,6 +505,7 @@ class TestSearchVisibilityScoping:
         Follow.objects.create(
             follower=user, following=other_user, status=FollowStatus.ACCEPTED.value
         )
+        cache.clear()  # results are cached briefly; this checks scoping, not caching
         after = api_client.get(self.url, {"q": "dancing", "types": "posts"})
         assert after.data["totalItem"] == 1
 
@@ -618,3 +620,102 @@ class TestSearchEngine:
         Post.objects.create(author=other_user, body="a tight five", visibility="public")
         resp = api_client.get(self.url, {"q": "choreographer five", "types": "posts"})
         assert resp.data["totalItem"] == 1
+
+
+class TestSearchPartialWords:
+    url = f"{API_ROOT}"
+
+    @pytest.mark.parametrize("q", ["danc", "dancin", "ANCIN"])
+    def test_partial_word_finds_post(self, api_client, db, other_user, q):
+        Post.objects.create(author=other_user, body="Sunday dancing crew", visibility="public")
+        resp = api_client.get(self.url, {"q": q, "types": "posts"})
+        assert resp.status_code == status.HTTP_200_OK
+        assert resp.data["totalItem"] == 1
+
+    def test_partial_username(self, api_client, db, other_user):
+        resp = api_client.get(self.url, {"q": "choreo", "types": "users"})
+        assert [u["username"] for u in result_items(resp, "users")] == ["choreographer"]
+
+
+class TestSearchEvents:
+    url = f"{API_ROOT}"
+
+    def _event(self, owner, **kwargs):
+        from tickets.models import Event, SellerProfile
+
+        seller, _ = SellerProfile.objects.get_or_create(
+            user=owner, defaults={"business_name": "Lagos Beats"},
+        )
+        defaults = {
+            "title": "Afrobeats Dance Night",
+            "platform_name": "Eko Hotels",
+            "starts_at": timezone.now() + timedelta(days=7),
+            "status": "published",
+            "visibility": "public",
+        }
+        defaults.update(kwargs)
+        return Event.objects.create(seller=seller, **defaults)
+
+    def test_finds_published_public_event_by_partial_title(self, api_client, db, other_user):
+        event = self._event(other_user)
+        resp = api_client.get(self.url, {"q": "afrobea", "types": "events"})
+        items = result_items(resp, "events")
+        assert [i["id"] for i in items] == [str(event.id)]
+        assert items[0]["title"] == "Afrobeats Dance Night"
+
+    def test_finds_event_by_venue(self, api_client, db, other_user):
+        self._event(other_user)
+        resp = api_client.get(self.url, {"q": "eko", "types": "events"})
+        assert resp.data["totalItem"] == 1
+
+    def test_draft_and_private_link_events_hidden_from_others(self, api_client, db, other_user):
+        self._event(other_user, status="draft")
+        self._event(other_user, visibility="private_link", title="Afrobeats Private")
+        resp = api_client.get(self.url, {"q": "afrobeats", "types": "events"})
+        assert resp.data["totalItem"] == 0
+
+    def test_seller_finds_own_draft(self, auth_client, db, user):
+        self._event(user, status="draft")
+        resp = auth_client.get(self.url, {"q": "afrobeats", "types": "events"})
+        assert resp.data["totalItem"] == 1
+
+    def test_events_included_in_default_search(self, api_client, db, other_user):
+        self._event(other_user)
+        resp = api_client.get(self.url, {"q": "afrobeats"})
+        assert facet_counts(resp)["events"] == 1
+
+
+class TestSearchHashtags:
+    url = f"{API_ROOT}"
+
+    def test_hashtag_prefix_with_counts(self, api_client, db, other_user):
+        Post.objects.create(author=other_user, body="Gig tonight #DanceLife #lagos", visibility="public")
+        Post.objects.create(author=other_user, body="again #dancelife #dancelife", visibility="public")
+        Post.objects.create(author=other_user, body="new moves #dance", visibility="public")
+        Post.objects.create(author=other_user, body="no tag dance here", visibility="public")
+
+        resp = api_client.get(self.url, {"q": "#dance", "types": "hashtags"})
+
+        items = result_items(resp, "hashtags")
+        assert [(i["tag"], i["posts_count"]) for i in items] == [("dance", 1), ("dancelife", 2)]
+        assert items[0]["hashtag"] == "#dance"
+        assert facet_counts(resp)["hashtags"] == 2
+
+    def test_query_without_hash_also_matches(self, api_client, db, other_user):
+        Post.objects.create(author=other_user, body="#lagosnights", visibility="public")
+        resp = api_client.get(self.url, {"q": "lagos", "types": "hashtags"})
+        assert [i["tag"] for i in result_items(resp, "hashtags")] == ["lagosnights"]
+
+    def test_tags_from_hidden_posts_not_exposed(self, api_client, db, other_user):
+        Post.objects.create(author=other_user, body="#secretparty", visibility="private")
+        deleted = Post.objects.create(author=other_user, body="#secretparty", visibility="public")
+        deleted.is_deleted = True
+        deleted.save()
+        resp = api_client.get(self.url, {"q": "#secret", "types": "hashtags"})
+        assert resp.data["totalItem"] == 0
+
+
+def test_search_cache_is_short():
+    from search.views import SEARCH_CACHE_TTL
+
+    assert SEARCH_CACHE_TTL <= 300

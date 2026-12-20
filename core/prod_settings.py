@@ -114,6 +114,11 @@ CELERY_BEAT_SCHEDULE = {
         "task": "polls.tasks.close_expired_polls",
         "schedule": crontab(minute="*/5"),
     },
+    # Every minute so a scheduled post goes out within a minute of its time.
+    "publish-scheduled-posts-every-minute": {
+        "task": "social.tasks.publish_scheduled_posts",
+        "schedule": crontab(minute="*"),
+    },
     "release-expired-ticket-reservations-every-5-minutes": {
         "task": "tickets.tasks.release_expired_reservations",
         "schedule": crontab(minute="*/5"),

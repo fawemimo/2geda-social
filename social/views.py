@@ -38,6 +38,7 @@ from social.serializers import (
     ReshareSerializer,
 )
 from social.services import (
+    BlockService,
     CommentService,
     FollowService,
     LikeService,
@@ -57,16 +58,22 @@ class PostViewSet(viewsets.ModelViewSet):
     pagination_class = CursorStandardPagination
     pagination_message = "Posts fetched successfully."
 
+    # Actions where the author may reach their own scheduled post.
+    OWN_SCHEDULED_ACTIONS = ("retrieve", "update", "partial_update", "destroy")
+
     def get_queryset(self):
-        qs = (
-            Post.objects.filter(is_deleted=False)
-            .select_related(
-                "author",
-                "reshare_of",
-            )
-            .prefetch_related("attachments__media", "mentions")
-            .order_by("-created_at")
-        )
+        qs = Post.objects.filter(is_deleted=False)
+        user = getattr(self.request, "user", None)
+        if self.action == "scheduled":
+            qs = qs.filter(author_id=user.pk, is_published=False).order_by("publish_at")
+        elif self.action in self.OWN_SCHEDULED_ACTIONS:
+            qs = qs.published_or_by(user).order_by("-created_at")
+        else:
+            qs = qs.published().order_by("-created_at")
+        qs = qs.select_related(
+            "author",
+            "reshare_of",
+        ).prefetch_related("attachments__media", "mentions")
         if self.request and self.request.user.is_authenticated:
             user = self.request.user
             post_ct = ContentType.objects.get_for_model(Post)
@@ -188,6 +195,24 @@ class PostViewSet(viewsets.ModelViewSet):
             message="Like toggled successfully.",
             data=result,
         )
+
+    def get_permissions(self):
+        # urls.py maps actions by hand, so @action(permission_classes=...) would
+        # be ignored; enforce it here instead.
+        if self.action == "scheduled":
+            return [IsAuthenticated()]
+        return super().get_permissions()
+
+    @action(detail=False, methods=["get"])
+    def scheduled(self, request):
+        """The caller's own scheduled posts, soonest first."""
+        queryset = self.get_queryset()
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            serializer = PostListSerializer(page, many=True, context={"request": request})
+            return self.get_paginated_response(serializer.data)
+        serializer = PostListSerializer(queryset, many=True, context={"request": request})
+        return APIResponse.success(data=serializer.data)
 
     @action(detail=False, methods=["get"])
     def trending(self, request):
@@ -384,7 +409,8 @@ class UserPostViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user_id = self.kwargs.get("user_id")
         qs = (
-            Post.objects.filter(author_id=user_id, is_deleted=False)
+            Post.objects.published()
+            .filter(author_id=user_id, is_deleted=False)
             .select_related(
                 "author",
                 "reshare_of",
@@ -437,6 +463,31 @@ class UnfollowUserView(APIView):
         except (ValidationError, NotFoundError) as exc:
             return APIResponse.error(message=exc.message, status_code=exc.status_code)
         return APIResponse.success(message="Unfollowed successfully.")
+
+
+class BlockUserView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, user_id):
+        try:
+            _, created = BlockService.block(blocker=request.user, blocked_id=user_id)
+        except (ValidationError, NotFoundError) as exc:
+            return APIResponse.error(message=exc.message, status_code=exc.status_code)
+        return APIResponse.success(
+            message="User blocked." if created else "User is already blocked.",
+            status_code=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+        )
+
+
+class UnblockUserView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, user_id):
+        try:
+            BlockService.unblock(blocker=request.user, blocked_id=user_id)
+        except NotFoundError as exc:
+            return APIResponse.error(message=exc.message, status_code=exc.status_code)
+        return APIResponse.success(message="User unblocked.")
 
 
 class PostLikesView(APIView):

@@ -21,6 +21,7 @@ from accounts.cache import (
     make_user_me_cache_key,
 )
 from accounts.serializers import (
+    BlockedUserSerializer,
     ConnectFilterSerializer,
     ConnectRespondSerializer,
     ConnectUserSerializer,
@@ -35,6 +36,7 @@ from accounts.serializers import (
     ProfileImageUploadSerializer,
     ProfileUpdateSerializer,
     PushTokenUpdateSerializer,
+    ReferredUserSerializer,
     RegisterSerializer,
     ResendOTPSerializer,
     TokenRefreshSerializer,
@@ -1087,5 +1089,51 @@ class MyFollowersView(APIView):
         serializer = FollowListSerializer(items, many=True)
         return APIResponse.success(
             message="Followers list fetched successfully.",
+            data=serializer.data,
+        )
+
+
+class MyReferralsView(APIView):
+    """Users who signed up with the authenticated user's referral code."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from accounts.models import Referral
+
+        qs = (
+            Referral.objects.filter(referrer=request.user)
+            .select_related("referred_user__profile__avatar")
+            .order_by("-created_at")
+        )
+        paginator = StandardPagination()
+        page = paginator.paginate_queryset(qs, request, view=self)
+        if page is not None:
+            serializer = ReferredUserSerializer(page, many=True)
+            return paginator.get_paginated_response(serializer.data)
+        serializer = ReferredUserSerializer(qs, many=True)
+        return APIResponse.success(
+            message="Referrals fetched successfully.",
+            data=serializer.data,
+        )
+
+
+class MyBlockedUsersView(APIView):
+    """Accounts the authenticated user has blocked."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from social.services import BlockService
+
+        qs = BlockService.blocked_users(request.user)
+        paginator = StandardPagination()
+        page = paginator.paginate_queryset(qs, request, view=self)
+        if page is not None:
+            serializer = BlockedUserSerializer(page, many=True)
+            return paginator.get_paginated_response(serializer.data)
+        serializer = BlockedUserSerializer(qs, many=True)
+        return APIResponse.success(
+            message="Blocked users fetched successfully.",
             data=serializer.data,
         )

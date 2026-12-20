@@ -79,6 +79,9 @@ class Poll(BaseModel):
     total_votes = models.PositiveIntegerField(default=0)
     total_views = models.PositiveIntegerField(default=0)
     options_count = models.PositiveSmallIntegerField(default=0)
+    # Likes live in social.Like (generic FK); the signal keeps this in step.
+    likes_count = models.PositiveIntegerField(default=0)
+    shares_count = models.PositiveIntegerField(default=0)
 
     class Meta:
         db_table = "polls_poll"

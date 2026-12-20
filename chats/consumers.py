@@ -37,6 +37,20 @@ HEARTBEAT_INTERVAL = 30         # seconds
 PRESENCE_CACHE_PREFIX = "online_user:"
 
 
+def users_share_conversation(user_id, peer_id: str) -> bool:
+    """True when both users are active members of at least one conversation."""
+    try:
+        uuid.UUID(str(peer_id))
+    except ValueError:
+        return False
+    mine = ConversationMember.objects.filter(
+        user_id=user_id, left_at__isnull=True,
+    ).values("conversation_id")
+    return ConversationMember.objects.filter(
+        user_id=peer_id, left_at__isnull=True, conversation_id__in=mine,
+    ).exists()
+
+
 class DirectChatConsumer(AsyncJsonWebsocketConsumer):
 
     def __init__(self, *args, **kwargs):
@@ -137,6 +151,7 @@ class DirectChatConsumer(AsyncJsonWebsocketConsumer):
             "call.ice_candidate": self._handle_call_ice_candidate,
             "call.end": self._handle_call_end,
             "call.video_toggle": self._handle_video_toggle,
+            "call.mute_toggle": self._handle_mute_toggle,
             "call.screen_share": self._handle_screen_share,
             "get_call_logs": self._handle_get_call_logs,
         }.get(msg_type)
@@ -736,6 +751,29 @@ class DirectChatConsumer(AsyncJsonWebsocketConsumer):
             },
         )
 
+    async def _handle_mute_toggle(self, content: dict):
+        """Tell the other party the caller muted or unmuted their mic.
+
+        In:  {"type": "call.mute_toggle", "peer_id": "...", "muted": true, "call_id": "..."?}
+        Out (to peer): {"type": "mute_toggle", "user_id": "...", "muted": true, "call_id": ...}
+        """
+        peer_id = content.get("peer_id")
+        muted = content.get("muted")
+        if not peer_id or not isinstance(muted, bool):
+            return await self._error("missing_call_params")
+        if not await self._shares_conversation(str(peer_id)):
+            return await self._error("not_allowed")
+
+        await self.channel_layer.group_send(
+            f"user_{peer_id}",
+            {
+                "type": "mute_toggle",
+                "user_id": str(self.user.id),
+                "muted": muted,
+                "call_id": content.get("call_id"),
+            },
+        )
+
     async def _handle_screen_share(self, content: dict):
         peer_id = content.get("peer_id")
         sdp = content.get("sdp")
@@ -789,6 +827,9 @@ class DirectChatConsumer(AsyncJsonWebsocketConsumer):
         await self.send_json(event)
 
     async def video_toggle(self, event: dict):
+        await self.send_json(event)
+
+    async def mute_toggle(self, event: dict):
         await self.send_json(event)
 
     async def screen_share(self, event: dict):
@@ -954,6 +995,10 @@ class DirectChatConsumer(AsyncJsonWebsocketConsumer):
             left_at__isnull=True,
         ).exclude(user_id=self.user.pk).values_list("user_id", flat=True).distinct()
         return [str(uid) for uid in members]
+
+    @database_sync_to_async
+    def _shares_conversation(self, peer_id: str) -> bool:
+        return users_share_conversation(self.user.pk, peer_id)
 
     @database_sync_to_async
     def _can_initiate_call(self, conversation_id: str, peer_id: str) -> bool:

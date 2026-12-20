@@ -213,9 +213,10 @@ class EventViewSet(viewsets.ModelViewSet):
         return profile
 
     def create(self, request, *args, **kwargs):
-        profile = SellerService.get_for_user(request.user)
+        # No approval step: any user can create events (and their tickets).
+        profile = SellerService.get_or_create_for_user(request.user)
         try:
-            SellerService.require_approved(profile)
+            SellerService.require_can_create_events(profile)
         except (SellerNotApproved, SellerSuspended) as e:
             return APIResponse.error(
                 message=e.message,

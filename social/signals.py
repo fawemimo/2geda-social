@@ -48,6 +48,7 @@ def follow_deleted(sender, instance, **kwargs):
 # Dispatch counter update to the correct model.
 # Like counters
 def _update_like_counter(content_type, object_id, delta: int):
+    from polls.models import Poll
     from social.models import Comment, Post
 
     model_class = content_type.model_class()
@@ -55,6 +56,8 @@ def _update_like_counter(content_type, object_id, delta: int):
         Post.objects.filter(pk=object_id).update(likes_count=F("likes_count") + delta)
     elif model_class is Comment:
         Comment.objects.filter(pk=object_id).update(likes_count=F("likes_count") + delta)
+    elif model_class is Poll:
+        Poll.objects.filter(pk=object_id).update(likes_count=F("likes_count") + delta)
 
 
 @receiver(post_save, sender="social.Like")

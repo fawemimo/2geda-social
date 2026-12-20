@@ -254,6 +254,7 @@ class NotificationType(Enum):
     COMMENT_LIKED = "comment_liked"  # "Someone liked your comment")
     COMMENT_REPLIED = "comment_replied"  # "Someone replied to your comment")
     DISPLAY_CREATED = "display_created"  # "Someone created a new display")
+    POLL_LIKED = "poll_liked"  # "Someone liked your poll"
 
     #  Following
     NEW_FOLLOWER = "new_follower"  # "Someone followed you")

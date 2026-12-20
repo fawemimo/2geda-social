@@ -10,6 +10,7 @@ post_detail = views.PostViewSet.as_view({
 })
 post_like = views.PostViewSet.as_view({"post": "like"})
 post_trending = views.PostViewSet.as_view({"get": "trending"})
+post_scheduled = views.PostViewSet.as_view({"get": "scheduled"})
 
 comment_list = views.CommentViewSet.as_view({"get": "list", "post": "create"})
 comment_detail = views.CommentViewSet.as_view({
@@ -28,6 +29,7 @@ user_post_detail = views.UserPostViewSet.as_view({"get": "retrieve"})
 urlpatterns = [
     path("posts/", post_list, name="post-list"),
     path("posts/trending/", post_trending, name="post-trending"),
+    path("posts/scheduled/", post_scheduled, name="post-scheduled"),
     path("posts/<uuid:pk>/", post_detail, name="post-detail"),
     path("posts/<uuid:pk>/like/", post_like, name="post-like"),
     path("posts/<uuid:pk>/likes/", views.PostLikesView.as_view(), name="post-likes"),
@@ -46,4 +48,6 @@ urlpatterns = [
     path("users/<uuid:user_id>/posts/<uuid:pk>/", user_post_detail, name="user-post-detail"),
     path("follow/<uuid:user_id>/", views.FollowUserView.as_view(), name="follow"),
     path("unfollow/<uuid:user_id>/", views.UnfollowUserView.as_view(), name="unfollow"),
+    path("block/<uuid:user_id>/", views.BlockUserView.as_view(), name="block"),
+    path("unblock/<uuid:user_id>/", views.UnblockUserView.as_view(), name="unblock"),
 ]

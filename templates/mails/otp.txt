@@ -22,5 +22,5 @@
 <p class="mail-muted">
     Didn&rsquo;t request this? You can safely ignore this email &mdash; nobody can access your
     account without the code. If this keeps happening, please
-    <a href="{{ site }}" target="_blank" style="color:#1570ef;">contact support</a>.
+    <a href="mailto:{{ support_email }}" style="color:#1570ef;">contact support</a>.
 </p>

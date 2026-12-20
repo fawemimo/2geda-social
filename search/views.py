@@ -17,7 +17,8 @@ from search.services import SearchService
 from utils.pagination import MAX_PAGE_SIZE
 from utils.responses import APIResponse
 
-SEARCH_CACHE_TTL = 300000
+# Short on purpose: results include new posts, so a long TTL hides them.
+SEARCH_CACHE_TTL = 60  # seconds
 
 
 def _parse_datetime_param(request, name: str):
@@ -161,9 +162,10 @@ class SearchView(APIView):
         )
 
     def _build_cache_key(self, *, query, types, media_type, date_from, date_to, sort, page, page_size, user):
-        user_id = user.id if user and user.is_authenticated else "anon"
+        user_id = str(user.id) if user and user.is_authenticated else "anon"
         raw = json.dumps(
-            [query, sorted(types) if types else None, media_type,
+            # Type order is kept: it decides which type leads the interleaving.
+            [query, types or None, media_type,
              str(date_from), str(date_to), sort, page, page_size, user_id],
             sort_keys=True,
         )

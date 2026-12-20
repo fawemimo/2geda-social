@@ -95,7 +95,8 @@ class PostListSerializer(serializers.ModelSerializer):
             "attachments", "is_liked",
             "reshare_of", "reshare_of_detail", "reshare_comment",
             "likes_count", "comments_count", "reshares_count",
-            "mentions", "location", "created_at", "updated_at",
+            "mentions", "location", "is_published", "publish_at",
+            "created_at", "updated_at",
         ]
 
     def get_reshare_of_detail(self, obj):
@@ -142,6 +143,29 @@ class MediaIdsValidationMixin:
         return value
 
 
+MAX_SCHEDULE_AHEAD_DAYS = 365
+#: Clock skew between phone and server: a time this far in the past means "now".
+SCHEDULE_PAST_TOLERANCE_SECONDS = 60
+
+
+def validate_publish_at(value):
+    """Future time within a year. A time a few seconds past counts as "now"."""
+    if value is None:
+        return value
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    now = timezone.now()
+    if value < now - timedelta(seconds=SCHEDULE_PAST_TOLERANCE_SECONDS):
+        raise serializers.ValidationError("publish_at must be in the future.")
+    if value > now + timedelta(days=MAX_SCHEDULE_AHEAD_DAYS):
+        raise serializers.ValidationError(
+            f"Posts can be scheduled at most {MAX_SCHEDULE_AHEAD_DAYS} days ahead."
+        )
+    return value
+
+
 class PostCreateSerializer(MediaIdsValidationMixin, LocationInputMixin):
     body = serializers.CharField(max_length=2000, required=False, allow_blank=True)
     visibility = serializers.ChoiceField(
@@ -162,11 +186,24 @@ class PostCreateSerializer(MediaIdsValidationMixin, LocationInputMixin):
     location_label = serializers.CharField(max_length=120, required=False, allow_blank=True)
     latitude = serializers.DecimalField(max_digits=9, decimal_places=6, required=False, allow_null=True)
     longitude = serializers.DecimalField(max_digits=9, decimal_places=6, required=False, allow_null=True)
+    publish_at = serializers.DateTimeField(
+        required=False, allow_null=True,
+        help_text="Schedule the post. ISO 8601 with timezone; omit to publish now.",
+    )
 
-    def validate_body(self, value):
-        if not value and not self.initial_data.get("reshare_of"):
-            raise serializers.ValidationError("Body is required when not resharing.")
-        return value
+    def validate_publish_at(self, value):
+        return validate_publish_at(value)
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        # Text is optional when the post carries media or reshares another post.
+        # Checked here, not in validate_body, which DRF skips when body is omitted.
+        has_text = bool((attrs.get("body") or "").strip())
+        if not (has_text or attrs.get("media_ids") or attrs.get("reshare_of")):
+            raise serializers.ValidationError(
+                {"body": ["Add some text, media, or reshare a post."]}
+            )
+        return attrs
 
     def validate_mentions(self, value):
         if not value:
@@ -188,6 +225,13 @@ class PostUpdateSerializer(MediaIdsValidationMixin, LocationInputMixin):
     body = serializers.CharField(max_length=2000, required=False, allow_blank=True)
     visibility = serializers.ChoiceField(choices=PostVisibility.choices(), required=False)
     media_ids = serializers.ListField(child=serializers.UUIDField(), required=False)
+    publish_at = serializers.DateTimeField(
+        required=False, allow_null=True,
+        help_text="Scheduled posts only: a new time reschedules; null publishes now.",
+    )
+
+    def validate_publish_at(self, value):
+        return validate_publish_at(value)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

@@ -13,7 +13,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from accounts.models import User, UserProfile
+from accounts.models import Referral, User, UserProfile
 from clients.messaging.base import Channel
 from utils.enum import OTPPurpose, PointRewardingMaps
 
@@ -127,6 +127,7 @@ class RegistrationService:
 
         self._guard_existing_user(email=email, username=username, phone_number=phone_number)
 
+        referral_code = (referral_code or "").strip().upper() or None
         if referral_code:
             self._resolve_referrer(referral_code)
 
@@ -147,7 +148,7 @@ class RegistrationService:
             phone_number=phone_number or None,
             password_hash="__PENDING__",
             raw_password=password,
-            referral_code=(referral_code or None) and referral_code.upper(),
+            referral_code=referral_code,
             code_hash=code_hash,
             attempts=0,
             issued_at=timezone.now(),
@@ -324,6 +325,16 @@ class RegistrationService:
         else:
             password_hash = pending.password_hash
 
+        # The code was checked at start_registration, but the referrer may have
+        # been deleted since; a stale code must not block sign-up.
+        referrer = None
+        if pending.referral_code:
+            referrer = (
+                User.objects.only("id")
+                .filter(referral_code=pending.referral_code.strip().upper())
+                .first()
+            )
+
         try:
             user = User(
                 email=pending.email or None,
@@ -332,7 +343,7 @@ class RegistrationService:
                 is_active=True,
                 is_email_verified=bool(pending.email),
                 is_phone_verified=bool(pending.phone_number and not pending.email),
-                referred_by=None,
+                referred_by=referrer,
             )
             user.password = password_hash
             user.save()
@@ -344,11 +355,18 @@ class RegistrationService:
 
         UserProfile.objects.get_or_create(user=user)
 
-        if pending.referral_code:
+        if referrer is not None:
+            Referral.objects.get_or_create(referred_user=user, defaults={"referrer": referrer})
+
             from accounts.tasks import process_referral_reward as _process_referral_reward
-            _process_referral_reward.delay(
-                referral_code=pending.referral_code,
-                referred_user_id=str(user.pk),
+            user_id = str(user.pk)
+            # Queue only after commit, otherwise the worker can run before the
+            # new user exists and silently drop the reward.
+            transaction.on_commit(
+                lambda: _process_referral_reward.delay(
+                    referral_code=pending.referral_code,
+                    referred_user_id=user_id,
+                )
             )
 
         return user

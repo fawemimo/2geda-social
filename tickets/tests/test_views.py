@@ -175,13 +175,44 @@ class TestEventCreateView:
         assert resp.data["data"]["status"] == EventStatus.DRAFT.value
         assert Event.objects.count() == 1
 
-    def test_create_unapproved_seller(self, auth_client):
+    def test_any_user_can_create_without_approval(self, auth_client, user):
+        """No seller application or approval: the profile is created on demand."""
+        assert not SellerProfile.objects.filter(user=user).exists()
         resp = auth_client.post(
             self.url,
-            {"title": "Bad", "platform_name": "X", "starts_at": (timezone.now() + timedelta(days=10)).isoformat()},
+            {
+                "title": "Open Mic",
+                "platform_name": "X",
+                "starts_at": (timezone.now() + timedelta(days=10)).isoformat(),
+                "price_tiers": [{"price_tag": "general", "price": "0.00", "quantity": 20}],
+            },
+            format="json",
+        )
+        assert resp.status_code == status.HTTP_201_CREATED, resp.data
+        profile = SellerProfile.objects.get(user=user)
+        assert profile.status == SellerStatus.NOT_SUBMITTED.value
+        assert profile.business_name == user.username
+        assert Event.objects.get(seller=profile).title == "Open Mic"
+
+    def test_pending_seller_can_create(self, other_auth_client, pending_seller):
+        resp = other_auth_client.post(
+            self.url,
+            {"title": "Pending ok", "platform_name": "X",
+             "starts_at": (timezone.now() + timedelta(days=10)).isoformat()},
+            format="json",
+        )
+        assert resp.status_code == status.HTTP_201_CREATED, resp.data
+
+    def test_suspended_seller_cannot_create(self, other_auth_client, pending_seller):
+        pending_seller.suspend()
+        resp = other_auth_client.post(
+            self.url,
+            {"title": "Nope", "platform_name": "X",
+             "starts_at": (timezone.now() + timedelta(days=10)).isoformat()},
             format="json",
         )
         assert resp.status_code == status.HTTP_403_FORBIDDEN
+        assert resp.data.get("code") == "seller_suspended" or "suspended" in str(resp.data).lower()
 
     def test_create_unauthenticated(self, api_client):
         resp = api_client.post(self.url, {"title": "X"}, format="json")

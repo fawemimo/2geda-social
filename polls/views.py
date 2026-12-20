@@ -39,7 +39,21 @@ class PollViewSet(ModelViewSet):
         qs = Poll.objects.filter(is_deleted=False).select_related("author", "media")
         user = self.request.user
         if user.is_authenticated:
-            return qs
+            # One subquery instead of a per-poll lookup in the serializer.
+            from django.contrib.contenttypes.models import ContentType
+            from django.db.models import Exists, OuterRef
+
+            from social.models import Like
+
+            return qs.annotate(
+                is_liked_annotation=Exists(
+                    Like.objects.filter(
+                        user=user,
+                        content_type=ContentType.objects.get_for_model(Poll),
+                        object_id=OuterRef("pk"),
+                    )
+                )
+            )
         return qs.filter(status="active")
 
     def get_serializer_class(self):
@@ -191,6 +205,43 @@ class PollViewSet(ModelViewSet):
         return APIResponse.success(
             message="Poll closed successfully.",
             data=PollDetailSerializer(poll, context={"request": request}).data,
+        )
+
+    @action(detail=True, methods=["post"])
+    def like(self, request, pk=None):
+        """Toggle the caller's like on a poll."""
+        poll = self.get_object()
+        result = PollService.toggle_like(poll=poll, user=request.user)
+        return APIResponse.success(
+            message="Poll liked." if result["liked"] else "Poll unliked.", data=result,
+        )
+
+    @action(detail=True, methods=["get"])
+    def likes(self, request, pk=None):
+        from django.contrib.contenttypes.models import ContentType
+
+        from social.models import Like
+        from social.serializers import LikeSerializer
+
+        poll = self.get_object()
+        qs = (
+            Like.objects.filter(
+                content_type=ContentType.objects.get_for_model(Poll), object_id=poll.pk,
+            )
+            .select_related("user__profile__avatar")
+            .order_by("-created_at")
+        )
+        page = self.paginate_queryset(qs)
+        if page is not None:
+            return self.get_paginated_response(LikeSerializer(page, many=True).data)
+        return APIResponse.success(data=LikeSerializer(qs, many=True).data)
+
+    @action(detail=True, methods=["post"])
+    def share(self, request, pk=None):
+        """Record a share and return the link to send."""
+        poll = self.get_object()
+        return APIResponse.success(
+            message="Share link generated.", data=PollService.record_share(poll=poll),
         )
 
     @action(detail=True, methods=["get"])

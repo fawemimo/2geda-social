@@ -8,6 +8,7 @@ from search.enums import SearchType
 from search.services.search_service import SearchResult
 from social.models import Comment
 from social.serializers import PostListSerializer, UserSocialSerializer
+from tickets.serializers import EventListSerializer
 
 
 class SearchUserSerializer(UserListSerializer):
@@ -66,6 +67,23 @@ class SearchCollectionSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class SearchEventSerializer(EventListSerializer):
+    cover_image = serializers.CharField(source="cover_image.cdn_url", read_only=True, default=None)
+
+    class Meta(EventListSerializer.Meta):
+        fields = EventListSerializer.Meta.fields + ["location"]
+
+
+class SearchHashtagSerializer(serializers.Serializer):
+    tag = serializers.CharField()
+    hashtag = serializers.SerializerMethodField()
+    posts_count = serializers.IntegerField()
+    last_used_at = serializers.DateTimeField(source="created_at")
+
+    def get_hashtag(self, obj) -> str:
+        return f"#{obj.tag}"
+
+
 # type -> serializer, used by the view to render the mixed result list.
 RESULT_SERIALIZERS: dict[str, type[serializers.BaseSerializer]] = {
     SearchType.USERS.value: SearchUserSerializer,
@@ -73,6 +91,8 @@ RESULT_SERIALIZERS: dict[str, type[serializers.BaseSerializer]] = {
     SearchType.COMMENTS.value: SearchCommentSerializer,
     SearchType.MEDIA.value: SearchMediaSerializer,
     SearchType.COLLECTIONS.value: SearchCollectionSerializer,
+    SearchType.EVENTS.value: SearchEventSerializer,
+    SearchType.HASHTAGS.value: SearchHashtagSerializer,
 }
 
 

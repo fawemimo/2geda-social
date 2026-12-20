@@ -16,6 +16,9 @@ logger = logging.getLogger(__name__)
     retry_backoff=True,
     max_retries=3,
     acks_late=True,
+    # The global 5 min limit kills big video/music pushes to storage mid-way.
+    soft_time_limit=25 * 60,
+    time_limit=30 * 60,
 )
 def process_media_upload(media_id: str, file_bytes_base64: str, filename: str) -> dict:
 

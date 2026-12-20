@@ -17,6 +17,20 @@ BASE_TEMPLATE = "_template.html"
 CONTENT_DIR = "mails"
 
 SITE_URL = "https://2geda.net/"
+DEFAULT_SUPPORT_EMAIL = "support@2geda.net"
+
+_ANCHOR_RE = re.compile(
+    r'<a\b[^>]*\bhref\s*=\s*["\']([^"\']+)["\'][^>]*>(.*?)</a>', re.I | re.S
+)
+
+
+def _anchor_to_text(match: re.Match) -> str:
+    href, label = match.group(1).strip(), match.group(2)
+    target = href[len("mailto:"):] if href.lower().startswith("mailto:") else href
+    plain_label = strip_tags(label).strip()
+    if not target or target.rstrip("/") == plain_label.rstrip("/"):
+        return label
+    return f"{label} ({target})"
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,7 +52,9 @@ def resolve_template(template_name: str) -> str:
 def to_plain_text(html_content: str) -> str:
     """Best-effort plain-text alternative, for clients that refuse HTML."""
     # Keep line structure that strip_tags would otherwise collapse.
-    text = re.sub(r"<br\s*/?>", "\n", html_content, flags=re.I)
+    # Keep link targets, otherwise text-only clients get a dead "contact support".
+    text = _ANCHOR_RE.sub(_anchor_to_text, html_content)
+    text = re.sub(r"<br\s*/?>", "\n", text, flags=re.I)
     text = re.sub(r"</(?:p|div|h[1-6]|tr|li|table)>", "\n\n", text, flags=re.I)
     text = html_module.unescape(strip_tags(text))
     text = re.sub(r"[ \t]+", " ", text)
@@ -68,6 +84,7 @@ class EmailRenderer:
         context: dict[str, Any] = {
             "obj": obj,
             "site": self.site_url,
+            "support_email": getattr(settings, "SUPPORT_EMAIL", None) or DEFAULT_SUPPORT_EMAIL,
             "other_values": other_values if other_values else "None",
             "action_date_time": datetime.now().strftime("%a, %b %d, %Y - %I:%M %p"),
             "subject": subject,

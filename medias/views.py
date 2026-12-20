@@ -9,7 +9,7 @@ from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated, IsAuthenticatedOrReadOnly
 from rest_framework.views import APIView
 
-from clients.storage import classify
+from clients.storage import classify, validate_file_size
 from medias.models import Media
 from medias.serializers import (
     MediaPresignedUrlSerializer,
@@ -37,6 +37,9 @@ class MediaUploadView(APIView):
 
         try:
             info = classify(filename)
+            # Checked here, not only in the worker, so an oversized file is
+            # refused up front instead of "succeeding" and failing later.
+            validate_file_size(file, info["media_type"])
         except ValueError as exc:
             return APIResponse.error(message=str(exc), status_code=400)
 

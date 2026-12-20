@@ -69,7 +69,7 @@ class PollService:
 
         if media_id:
             try:
-                media = Media.objects.get(pk=media_id, owner=author)
+                media = Media.objects.get(pk=media_id, owner=author, is_deleted=False)
                 poll.media = media
                 poll.save(update_fields=["media"])
             except Media.DoesNotExist:
@@ -99,7 +99,7 @@ class PollService:
         media_id = validated_data.get("media_id")
         if media_id is not None:
             try:
-                media = Media.objects.get(pk=media_id, owner=instance.author)
+                media = Media.objects.get(pk=media_id, owner=instance.author, is_deleted=False)
                 instance.media = media
             except Media.DoesNotExist:
                 raise ValidationError(f"Media {media_id} not found or not owned by you.")
@@ -204,6 +204,78 @@ class PollService:
         
         PollView.objects.create(poll=poll, viewer=viewer, ip_address=ip_address)
         Poll.objects.filter(pk=poll.pk).update(total_views=F("total_views") + 1)
+
+    # ---- Likes & shares ---------------------------------------------------
+
+    @staticmethod
+    def share_url(poll: Poll) -> str:
+        """Public link to a poll. Base and path are settings so web/app can own the route."""
+        from django.conf import settings
+
+        base = getattr(settings, "SHARE_BASE_URL", "https://2geda.net").rstrip("/")
+        path = getattr(settings, "POLL_SHARE_PATH", "/polls/{id}").format(id=poll.pk)
+        return f"{base}{path}"
+
+    @staticmethod
+    @transaction.atomic
+    def toggle_like(*, poll: Poll, user: User) -> dict:
+        from django.contrib.contenttypes.models import ContentType
+
+        from social.models import Like
+
+        poll_ct = ContentType.objects.get_for_model(Poll)
+        like, created = Like.objects.get_or_create(
+            user=user, content_type=poll_ct, object_id=poll.pk,
+        )
+        if not created:
+            like.delete()  # post_delete signal decrements likes_count
+
+        likes_count = Poll.objects.filter(pk=poll.pk).values_list("likes_count", flat=True).first() or 0
+        if created and poll.author_id != user.id:
+            transaction.on_commit(lambda: PollService._notify_like(poll, user))
+
+        poll_id = str(poll.pk)
+        payload = {
+            "event": "poll.like_update",
+            "poll_id": poll_id,
+            "action": "liked" if created else "unliked",
+            "user_id": str(user.id),
+            "username": user.username,
+            "likes_count": likes_count,
+        }
+        from polls.services.broadcaster import broadcast_poll_event
+
+        transaction.on_commit(lambda: broadcast_poll_event(poll_id, payload))
+        return {"liked": created, "likes_count": likes_count}
+
+    @staticmethod
+    def _notify_like(poll: Poll, user: User) -> None:
+        from notifications.services.dto import CreateNotificationDTO
+        from notifications.services.notification_services import NotificationService
+        from notifications.tasks import dispatch_notification
+        from utils.enum import NotificationPriority, NotificationType
+
+        title = f"@{user.username} liked your poll"
+        try:
+            notification = NotificationService.create(CreateNotificationDTO(
+                recipient_id=str(poll.author_id),
+                notification_type=NotificationType.POLL_LIKED.value,
+                title=title,
+                body=poll.question[:200],
+                actor_id=str(user.id),
+                source_model=Poll,
+                source_id=str(poll.pk),
+                priority=NotificationPriority.NORMAL.value,
+            ))
+            dispatch_notification.delay(str(notification.id))
+        except Exception:
+            logger.exception("Failed to dispatch poll like notification")
+
+    @staticmethod
+    def record_share(*, poll: Poll) -> dict:
+        Poll.objects.filter(pk=poll.pk).update(shares_count=F("shares_count") + 1)
+        shares_count = Poll.objects.filter(pk=poll.pk).values_list("shares_count", flat=True).first() or 0
+        return {"share_url": PollService.share_url(poll), "shares_count": shares_count}
 
     @staticmethod
     def _create_options(poll: Poll, options_data: list[dict | str]) -> list[PollOption]:

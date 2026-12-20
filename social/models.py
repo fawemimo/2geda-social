@@ -59,7 +59,24 @@ class SocialLocation(UUIDPrimaryKeyMixin, TimestampMixin):
 
 # The core content unit.
 
+class PostQuerySet(models.QuerySet):
+    def published(self):
+        """Posts everyone may see. Scheduled posts stay hidden until published."""
+        return self.filter(is_published=True)
+
+    def published_or_by(self, user):
+        """Published posts, plus the user's own scheduled ones."""
+        if user is None or not getattr(user, "is_authenticated", False):
+            return self.published()
+        return self.filter(models.Q(is_published=True) | models.Q(author_id=user.pk))
+
+    def due_for_publishing(self, now):
+        return self.filter(is_published=False, is_deleted=False, publish_at__lte=now)
+
+
 class Post(BaseModel):
+    objects = PostQuerySet.as_manager()
+
     author = models.ForeignKey(
         User,
         on_delete=models.CASCADE,
@@ -112,6 +129,12 @@ class Post(BaseModel):
         related_name="%(class)s_set",
     )
 
+    # ---- Scheduling ----
+    # A scheduled post is saved with is_published=False and a future publish_at;
+    # social.tasks.publish_scheduled_posts flips it when the time comes.
+    is_published = models.BooleanField(default=True, db_index=True)
+    publish_at = models.DateTimeField(null=True, blank=True)
+
     # ---- Search ----
     search_vector = SearchVectorField(null=True, blank=True)
 
@@ -134,6 +157,12 @@ class Post(BaseModel):
             GinIndex(fields=["search_vector"], name="post_search_gin_idx"),
             BrinIndex(fields=["created_at"], name="post_created_brin_idx"),
             models.Index(fields=["reshare_of"], name="post_reshare_of_idx"),
+            # Beat sweep: "scheduled posts that are due".
+            models.Index(
+                fields=["publish_at"],
+                condition=models.Q(is_published=False, is_deleted=False),
+                name="post_scheduled_due_idx",
+            ),
         ]
 
     def __str__(self) -> str:

@@ -165,7 +165,8 @@ class EventSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         price_tiers_data = validated_data.pop("price_tiers", [])
         from tickets.services.event_service import EventService
-        seller = self.context["request"].user.seller_profile
+        from tickets.services.seller_service import SellerService
+        seller = SellerService.get_or_create_for_user(self.context["request"].user)
         event_data = {
             **validated_data,
             "price_tiers": price_tiers_data,
@@ -175,7 +176,8 @@ class EventSerializer(serializers.ModelSerializer):
     def update(self, instance, validated_data):
         price_tiers_data = validated_data.pop("price_tiers", None)
         from tickets.services.event_service import EventService
-        seller = self.context["request"].user.seller_profile
+        from tickets.services.seller_service import SellerService
+        seller = SellerService.get_or_create_for_user(self.context["request"].user)
         update_data = {**validated_data}
         if price_tiers_data is not None:
             update_data["price_tiers"] = price_tiers_data

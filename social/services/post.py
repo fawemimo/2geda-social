@@ -1,6 +1,11 @@
 import logging
+from datetime import datetime
+
 from django.db import transaction
+from django.utils import timezone
+
 from accounts.models import User
+from accounts.services.exceptions import NotFoundError, ValidationError
 from social.event_broadcaster import broadcast_post_event
 from social.models import Post, Reshare
 from social.services.location import SocialLocationService
@@ -27,6 +32,15 @@ class PostService:
             label=validated_data.get("location_label", ""),
         )
 
+        publish_at = validated_data.get("publish_at")
+        scheduled = publish_at is not None and publish_at > timezone.now()
+        if scheduled and reshare_of_id:
+            raise ValidationError("Reshares cannot be scheduled.")
+        if reshare_of_id and not Post.objects.published().filter(
+            pk=reshare_of_id, is_deleted=False
+        ).exists():
+            raise NotFoundError("Original post not found.")
+
         post = Post.objects.create(
             author=author,
             body=body,
@@ -34,22 +48,12 @@ class PostService:
             reshare_of_id=reshare_of_id,
             reshare_comment=reshare_comment,
             location=location,
+            is_published=not scheduled,
+            publish_at=publish_at if scheduled else None,
         )
 
         if mention_usernames:
-            mentioned_users = User.objects.filter(username__in=mention_usernames)
-            post.mentions.set(mentioned_users)
-            mentioned_ids = [str(u.id) for u in mentioned_users if u.id != author.id]
-            if mentioned_ids:
-                transaction.on_commit(
-                    lambda: notify_post_mentions.delay(
-                        post_id=str(post.id),
-                        author_id=str(author.id),
-                        author_username=author.username,
-                        mentioned_user_ids=mentioned_ids,
-                        body_preview=post.body[:200] if post.body else "",
-                    )
-                )
+            post.mentions.set(User.objects.filter(username__in=mention_usernames))
 
         if media_ids:
             media_id_strs = [str(m) for m in media_ids]
@@ -67,33 +71,96 @@ class PostService:
             except Exception:
                 logger.exception("Failed to create reshare record for post %s", post.id)
 
-        transaction.on_commit(lambda: notify_followers.delay(
-            actor_id=str(author.id),
-            notification_type=NotificationType.POST_COMMENTED.value,
-            title=f"@{author.username} created a new post",
-            body=post.body[:200] if post.body else "",
-            source_model="Post",
-            source_id=str(post.id),
-        ))
-
-        broadcast_post_to_followers.delay(
-            post_id=str(post.id),
-            author_id=str(author.id),
-            event={
-                "event": "post.new",
-                "post_id": str(post.id),
-                "author_id": str(author.id),
-                "author_username": author.username,
-                "body": body[:500] if body else "",
-                "visibility": visibility,
-            },
-        )
+        # Scheduled posts announce themselves when they publish, not now.
+        if post.is_published:
+            PostService._announce(post)
 
         return post
 
     @staticmethod
+    def _announce(post: Post) -> None:
+        """Mentions, follower notifications and the live feed push.
+
+        Queued on commit so workers never see a post that isn't saved yet.
+        """
+        author = post.author
+        post_id, author_id = str(post.id), str(author.id)
+        body = post.body or ""
+        mentioned_ids = [
+            str(uid) for uid in post.mentions.values_list("id", flat=True) if uid != author.id
+        ]
+
+        if mentioned_ids:
+            transaction.on_commit(
+                lambda: notify_post_mentions.delay(
+                    post_id=post_id,
+                    author_id=author_id,
+                    author_username=author.username,
+                    mentioned_user_ids=mentioned_ids,
+                    body_preview=body[:200],
+                )
+            )
+
+        transaction.on_commit(lambda: notify_followers.delay(
+            actor_id=author_id,
+            notification_type=NotificationType.POST_COMMENTED.value,
+            title=f"@{author.username} created a new post",
+            body=body[:200],
+            source_model="Post",
+            source_id=post_id,
+        ))
+
+        transaction.on_commit(lambda: broadcast_post_to_followers.delay(
+            post_id=post_id,
+            author_id=author_id,
+            event={
+                "event": "post.new",
+                "post_id": post_id,
+                "author_id": author_id,
+                "author_username": author.username,
+                "body": body[:500],
+                "visibility": post.visibility,
+            },
+        ))
+
+    @staticmethod
+    @transaction.atomic
+    def publish(post_id: str) -> Post | None:
+        """Publish a scheduled post now. Safe to call twice or concurrently."""
+        post = (
+            Post.objects.select_for_update()
+            .select_related("author")
+            .filter(pk=post_id, is_published=False, is_deleted=False)
+            .first()
+        )
+        if post is None:
+            return None  # already published, deleted, or never scheduled
+
+        post.is_published = True
+        # Feeds order by created_at, so the post must surface at publish time,
+        # not at the moment it was drafted.
+        post.created_at = timezone.now()
+        post.save(update_fields=["is_published", "created_at", "updated_at"])
+        PostService._announce(post)
+        return post
+
+    @staticmethod
+    @transaction.atomic
+    def reschedule(*, instance: Post, publish_at: datetime | None) -> Post:
+        if instance.is_published:
+            raise ValidationError("This post is already published.")
+        if publish_at is None or publish_at <= timezone.now():
+            return PostService.publish(str(instance.pk)) or instance
+        instance.publish_at = publish_at
+        instance.save(update_fields=["publish_at", "updated_at"])
+        return instance
+
+    @staticmethod
     @transaction.atomic
     def update(*, instance: Post, validated_data: dict) -> Post:
+        if "publish_at" in validated_data and instance.is_published:
+            raise ValidationError("This post is already published.")
+
         for field in ("body", "visibility", "reshare_comment"):
             if field in validated_data:
                 setattr(instance, field, validated_data[field])
@@ -117,6 +184,17 @@ class PostService:
                 )
 
         instance.save()
+
+        # After the edits, so a "publish now" announces the new text.
+        if "publish_at" in validated_data:
+            instance = PostService.reschedule(
+                instance=instance, publish_at=validated_data["publish_at"],
+            )
+            if instance.is_published:
+                return instance  # publish() already sent post.new
+
+        if not instance.is_published:
+            return instance
 
         broadcast_post_event(str(instance.id), {
             "event": "post.updated",

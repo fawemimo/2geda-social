@@ -5,9 +5,10 @@ from unittest.mock import ANY, patch
 import pytest
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.test import TestCase
 
 from accounts.models import Referral, UserProfile
-from accounts.services.otp_generator import DjangoOTPHasher
+from accounts.services.otp_generator import DjangoOTPHasher, SecureOTPGenerator
 from accounts.services.registration import RegistrationService
 from accounts.services.exceptions import (
     ConflictError,
@@ -264,7 +265,8 @@ class TestCompleteRegistration:
 
     @patch("accounts.tasks.send_otp_email.delay")
     @patch.object(TokenService, "issue")
-    def test_with_referral(self, mock_issue, _mock_email):
+    @patch.object(SecureOTPGenerator, "generate", return_value="123456")
+    def test_with_referral(self, _mock_otp, mock_issue, _mock_email):
         mock_issue.return_value = {
             "access": "access-token", "access_expires_at": 1234567890,
             "refresh": "refresh-token", "token_type": "Bearer",
@@ -285,6 +287,59 @@ class TestCompleteRegistration:
         assert Referral.objects.filter(
             referrer=referrer, referred_user_id=result.user_id,
         ).exists()
+        assert User.objects.get(pk=result.user_id).referred_by_id == referrer.pk
+
+    @patch("accounts.tasks.process_referral_reward.delay")
+    @patch("accounts.tasks.send_otp_email.delay")
+    @patch.object(TokenService, "issue")
+    @patch.object(SecureOTPGenerator, "generate", return_value="123456")
+    def test_referral_code_case_and_whitespace_insensitive(self, _mock_otp, mock_issue, _mock_email, mock_reward):
+        mock_issue.return_value = {
+            "access": "access-token", "access_expires_at": 1234567890,
+            "refresh": "refresh-token", "token_type": "Bearer",
+        }
+        referrer = User.objects.create_user(
+            email="referrer2@example.com", username="referrer2", password="pass",
+            is_active=True,
+        )
+        self.service.start_registration(
+            email="referred2@example.com", username="referred2",
+            password="Str0ng!pass",
+            referral_code=f"  {referrer.referral_code.lower()} ",
+        )
+        with TestCase.captureOnCommitCallbacks(execute=True):
+            result = self.service.complete_registration(
+                email="referred2@example.com", code="123456",
+            )
+        user = User.objects.get(pk=result.user_id)
+        assert user.referred_by_id == referrer.pk
+        assert list(referrer.referrals.all()) == [user]
+        mock_reward.assert_called_once_with(
+            referral_code=referrer.referral_code, referred_user_id=result.user_id,
+        )
+
+    @patch("accounts.tasks.send_otp_email.delay")
+    @patch.object(TokenService, "issue")
+    @patch.object(SecureOTPGenerator, "generate", return_value="123456")
+    def test_deleted_referrer_does_not_block_signup(self, _mock_otp, mock_issue, _mock_email):
+        mock_issue.return_value = {
+            "access": "access-token", "access_expires_at": 1234567890,
+            "refresh": "refresh-token", "token_type": "Bearer",
+        }
+        referrer = User.objects.create_user(
+            email="gone@example.com", username="gonereferrer", password="pass",
+        )
+        self.service.start_registration(
+            email="referred3@example.com", username="referred3",
+            password="Str0ng!pass",
+            referral_code=referrer.referral_code,
+        )
+        referrer.delete()
+        result = self.service.complete_registration(
+            email="referred3@example.com", code="123456",
+        )
+        assert User.objects.get(pk=result.user_id).referred_by_id is None
+        assert not Referral.objects.filter(referred_user_id=result.user_id).exists()
 
     def test_invalid_code(self):
         self._start()
@@ -383,3 +438,25 @@ class TestResendRegistrationOTP:
         self.service._daily_quota = 0
         with pytest.raises(OTPQuotaExceededError):
             self.service.resend_registration_otp(email="resend@example.com")
+
+
+class TestProcessReferralReward:
+    @patch("accounts.services.rewards.reward_user")
+    def test_rewards_once_even_if_task_retries(self, mock_reward):
+        from accounts.tasks import process_referral_reward
+
+        referrer = User.objects.create_user(email="rr@example.com", username="rr", password="p")
+        referred = User.objects.create_user(
+            email="rd@example.com", username="rd", password="p", referred_by=referrer,
+        )
+        Referral.objects.create(referrer=referrer, referred_user=referred)
+
+        for _ in range(2):
+            process_referral_reward(
+                referral_code=referrer.referral_code, referred_user_id=str(referred.pk),
+            )
+
+        assert mock_reward.call_count == 1
+        referral = Referral.objects.get(referred_user=referred)
+        assert referral.reward_granted is True
+        assert referral.reward_granted_at is not None

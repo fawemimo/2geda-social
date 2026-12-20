@@ -20,7 +20,7 @@ class CommentService:
     @transaction.atomic
     def create(*, author: User, post_id: str, validated_data: dict) -> Comment:
         try:
-            post = Post.objects.get(pk=post_id, is_deleted=False)
+            post = Post.objects.published().get(pk=post_id, is_deleted=False)
         except Post.DoesNotExist:
             raise NotFoundError("Post not found.")
 

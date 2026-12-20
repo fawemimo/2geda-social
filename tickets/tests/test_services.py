@@ -118,16 +118,27 @@ class TestEventService:
         assert event.price_tiers.count() == 2
         assert event.tickets_available == 250
 
-    def test_create_rejects_unapproved(self, pending_seller, event_category):
-        with pytest.raises(SellerNotApproved):
+    def test_create_allowed_without_approval(self, pending_seller, event_category):
+        event = EventService.create(
+            seller=pending_seller,
+            title="No approval needed",
+            description="",
+            platform_name="X",
+            category=event_category,
+            starts_at=timezone.now() + timedelta(days=10),
+            ends_at=timezone.now() + timedelta(days=10, hours=2),
+        )
+        assert event.seller == pending_seller
+
+    def test_create_rejects_suspended(self, pending_seller, event_category):
+        pending_seller.suspend()
+        with pytest.raises(SellerSuspended):
             EventService.create(
                 seller=pending_seller,
                 title="Bad",
-                description="Bad",
                 platform_name="X",
                 category=event_category,
                 starts_at=timezone.now() + timedelta(days=10),
-                ends_at=timezone.now() + timedelta(days=10, hours=2),
             )
 
     def test_publish(self, draft_event, seller_profile):

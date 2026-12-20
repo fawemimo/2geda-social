@@ -27,7 +27,7 @@ class LikeService:
             raise ValidationError("Invalid content type.")
 
         if model_class is Post:
-            target = Post.objects.filter(pk=object_id, is_deleted=False).first()
+            target = Post.objects.published().filter(pk=object_id, is_deleted=False).first()
         elif model_class is Comment:
             target = Comment.objects.filter(pk=object_id, is_deleted=False).first()
         else:
