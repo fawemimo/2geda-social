@@ -110,8 +110,13 @@ class ConnectService:
         id_to_city = {r["id"]: r.get("city") for r in results}
         id_to_state = {r["id"]: r.get("state") for r in results}
 
-        qs = User.objects.filter(id__in=ids, is_active=True, is_deleted=False)
-        qs = qs.exclude(id=current_user.id)
+        # The Redis connection set and cached result lists can be stale or
+        # empty (Redis restart, connections made before the cache existed, the
+        # 60 s result cache), so the database decides who is excluded.
+        qs = self._exclude_unavailable(
+            User.objects.filter(id__in=ids, is_active=True, is_deleted=False),
+            current_user,
+        )
 
         from django.db.models import Value, Case, When, FloatField, CharField
         from django.db.models.functions import Cast
@@ -181,17 +186,33 @@ class ConnectService:
             return qs
 
     def _user_base_qs(self, current_user: User):
-        qs = User.objects.exclude(id=current_user.id).filter(
-            is_active=True,
-            is_deleted=False,
+        return self._exclude_unavailable(
+            User.objects.filter(is_active=True, is_deleted=False), current_user,
         )
-        connected_req = Connection.objects.filter(
-            requester=current_user,
-        ).values_list("recipient_id", flat=True)
-        connected_rec = Connection.objects.filter(
-            recipient=current_user,
-        ).values_list("requester_id", flat=True)
-        return qs.exclude(id__in=connected_req).exclude(id__in=connected_rec)
+
+    @staticmethod
+    def _exclude_unavailable(qs, current_user: User):
+        """Drop the viewer, anyone they have a connection with (pending, accepted
+        or rejected, either direction), and anyone blocked either way."""
+        from accounts.models import Follow
+        from utils.enum import FollowStatus
+
+        uid = current_user.id
+        sent = Connection.objects.filter(requester_id=uid).values("recipient_id")
+        received = Connection.objects.filter(recipient_id=uid).values("requester_id")
+        blocked = Follow.objects.filter(
+            follower_id=uid, status=FollowStatus.BLOCKED.value,
+        ).values("following_id")
+        blocked_by = Follow.objects.filter(
+            following_id=uid, status=FollowStatus.BLOCKED.value,
+        ).values("follower_id")
+        return (
+            qs.exclude(id=uid)
+            .exclude(id__in=sent)
+            .exclude(id__in=received)
+            .exclude(id__in=blocked)
+            .exclude(id__in=blocked_by)
+        )
 
     def _annotate_location(self, qs):
         latest_loc_qs = UserLocation.objects.filter(
